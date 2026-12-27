@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .cache import Cache
-from .pipeline import FORMATS, NothingToShow, green_report, make_plan, make_timelapse, water_report
+from .pipeline import FORMATS, NothingToShow, check_places, green_report, make_plan, make_timelapse, water_report
 from .place import POINT_SIDE_M, PlaceNotFound, PlaceSearchFailed
 from .render import GIF_MAX_BYTES
 
@@ -155,11 +155,15 @@ def run_timelapse(args: argparse.Namespace) -> int:
         raise ValueError("--max-mb only works with .gif output")
     if args.width < 64:
         raise ValueError("--width must be at least 64 pixels")
+    if args.max_passes < 1:
+        raise ValueError("--max-passes must be at least 1")
     # Fit both one frame at 30 fps and GIF's 16-bit centisecond delay including the final pause.
     if args.seconds is not None and not 1 / 30 <= args.seconds <= 653.95:
         raise ValueError("--seconds must be between 1/30 and 653.95 seconds")
     if args.sheet is not None and args.sheet.suffix.lower() not in (".jpg", ".jpeg", ".png"):
         raise ValueError("--sheet must end in .jpg or .png")
+    if args.sheet is not None:
+        check_places(args.sheet, [args.sheet.parent])
 
     max_bytes = GIF_MAX_BYTES if args.max_mb is None else round(args.max_mb * 1_000_000)
     cache = Cache(enabled=not args.no_cache)
@@ -241,6 +245,9 @@ def main(argv: list[str] | None = None) -> int:
     except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
         print(f"earthlapse: network problem: {getattr(error, 'reason', error)}", file=sys.stderr)
         return 3
+    except OSError as error:  # after the network's own errors, which are OSErrors too
+        print(f"earthlapse: can't read or write a file: {error}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         return 130
     return 0

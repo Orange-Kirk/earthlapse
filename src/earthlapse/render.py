@@ -18,6 +18,7 @@ WATERMARK = "earthlapse"
 WATERMARK_FILL = (150, 150, 150)  # dimmer than the labels and the credit
 
 GIF_MAX_BYTES = 3_000_000  # small enough for a README or a chat message
+MAX_SIDE_PX = 16_383  # the longest side a WebP can have
 GIF_MIN_WIDTH = 120  # narrower than this a GIF is no use, so it stops shrinking even if still too big
 HAZE_MAX = 50  # in a desert, the most of the years' shared dark level taken for haze: see `haze_offsets`
 BAR = (20, 20, 20)  # the bars above and below a frame that hold its labels
@@ -321,16 +322,28 @@ def save_mp4(frames: list[Image.Image], path: Path, fps: int = 30, hold_s: float
     )
     writer.send(None)  # start the encoder
     fade_steps = max(1, round(fade_s * fps))
-    for i, frame in enumerate(rgb):
-        for _ in range(round((last_hold_s if i == len(rgb) - 1 else hold_s) * fps)):
-            writer.send(frame)
-        if i + 1 < len(rgb):
-            nxt = rgb[i + 1].astype(np.float32)
-            cur = frame.astype(np.float32)
-            for step in range(1, fade_steps + 1):
-                t = step / (fade_steps + 1)
-                writer.send(np.ascontiguousarray((cur * (1 - t) + nxt * t + 0.5).astype(np.uint8)))
-    writer.close()
+    sent = 0
+    try:
+        for i, frame in enumerate(rgb):
+            for _ in range(round((last_hold_s if i == len(rgb) - 1 else hold_s) * fps)):
+                writer.send(frame)
+                sent += 1
+            if i + 1 < len(rgb):
+                nxt = rgb[i + 1].astype(np.float32)
+                cur = frame.astype(np.float32)
+                for step in range(1, fade_steps + 1):
+                    t = step / (fade_steps + 1)
+                    writer.send(np.ascontiguousarray((cur * (1 - t) + nxt * t + 0.5).astype(np.uint8)))
+                    sent += 1
+    finally:
+        writer.close()
+    # ffmpeg can fail after the last frame, on a full disk for example, and nothing above would say so.
+    try:
+        kept, _ = imageio_ffmpeg.count_frames_and_secs(str(path))
+    except RuntimeError:
+        kept = 0
+    if kept != sent:
+        raise OSError(f"the video couldn't be written completely ({kept} of {sent} pictures)")
 
 
 def save_animation(frames: list[Image.Image], path: Path, *, seconds: float | None = None, max_bytes: int = GIF_MAX_BYTES) -> int:

@@ -425,3 +425,8 @@ def test_every_place_of_the_website_gets_a_page_of_its_own(website):
 
     workflow = (SITE.parent / ".github" / "workflows" / "website.yml").read_text("utf-8")
     assert re.search(r"cp -R .* website/\n +python3 site/pages\.py website\n", workflow)
+
+
+def test_a_length_that_isnt_a_number_gets_an_answer(page):
+    response, _ = page.ask("POST", "/timelapses", Content_Length="²".encode("latin-1"), Content_Type="application/json")
+    assert response.status == 400

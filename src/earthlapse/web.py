@@ -370,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         # Read first, even what gets refused: closing with unread data can cut the answer off on Windows.
         length = self.headers.get("Content-Length", "")
-        body = self.rfile.read(min(int(length), MAX_READ)) if length.isdigit() else b""
+        body = self.rfile.read(min(int(length), MAX_READ)) if re.fullmatch(r"[0-9]{1,18}", length) else b""
         if not self._from_here():
             return
         if self.path != "/timelapses":

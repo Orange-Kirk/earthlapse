@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import re
@@ -59,6 +60,8 @@ def test_parse_center_and_bbox():
     assert parse_bbox("73.02,18.95,73.12,19.03") == (73.02, 18.95, 73.12, 19.03)
     with pytest.raises(ValueError):
         parse_bbox("73.12,18.95,73.02,19.03")  # west is east of east
+    with pytest.raises(ValueError, match="date line"):
+        parse_bbox("179.9,-17,-179.9,-16.8")
 
 
 def test_resolve_area_from_a_cached_place_makes_a_padded_square(tmp_path):
@@ -240,6 +243,7 @@ def test_a_refusal_says_why_and_isnt_remembered(search, tmp_path):
         (refusal(503, "Service Unavailable"), "isn't working right now (HTTP 503 Service Unavailable)"),
         (TimeoutError("timed out"), "didn't answer within 30 seconds"),
         (urllib.error.URLError(TimeoutError("timed out")), "didn't answer within 30 seconds"),
+        (http.client.IncompleteRead(b"[", 500), "broke off"),
         (b"<html>Busy, try later</html>", "isn't a search answer"),
         ({"error": "Unable to geocode"}, "isn't a search answer"),
     ],

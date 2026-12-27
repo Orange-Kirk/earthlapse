@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import http.client
 import json
 import statistics
 import time
@@ -101,10 +102,17 @@ def _post(body: dict, retries: int = 3) -> dict:
         try:
             # A short timeout: a stalled connection is cheaper to retry than to wait out.
             with urllib.request.urlopen(request, timeout=30) as response:
-                return json.load(response)
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+                answer = json.load(response)
+            if not isinstance(answer, dict) or not isinstance(answer.get("features"), list):
+                raise ValueError("not a search answer")
+            return answer
+        except (OSError, http.client.HTTPException, ValueError) as error:  # no connection, or half an answer
             if attempt == retries - 1:
-                raise
+                if isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                    raise
+                raise ConnectionError(
+                    "the satellite image catalogue's answer couldn't be read (a Wi-Fi sign-in page can cause that)"
+                ) from error
             time.sleep(2 * (attempt + 1))
     raise AssertionError("unreachable")
 
@@ -277,8 +285,10 @@ def find_scenes(
     A pass cloudier than that is left out even if its cloud missed the box, so this is not every pass.
     """
     key = make_key("scenes-v6", bbox, start, end, max_cloud, COLLECTIONS)
-    recent = end >= date.today() - timedelta(days=30)  # new passes may still arrive: re-ask after 6 h
-    cached = cache.get_json("scenes", key, max_age_s=6 * 3600 if recent else None)
+    # New passes may still arrive until 30 days after the end: until then, ask again after 6 hours. A list
+    # from before that day can lack the last passes however old it is, so only a later one is kept for good.
+    settled_days = (date.today() - end - timedelta(days=30)).days
+    cached = cache.get_json("scenes", key, max_age_s=max(6 * 3600, settled_days * 86400))
     if cached is not None:
         return [Scene(**s) for s in cached]
     found: list[Scene] = []
@@ -321,7 +331,7 @@ def parse_months(text: str) -> tuple[int, int] | None:
 
 def _month_number(text: str) -> int:
     text = text.strip()
-    if text.isdigit() and 1 <= int(text) <= 12:
+    if text.isdecimal() and 1 <= int(text) <= 12:
         return int(text)
     names = [m.lower() for m in MONTHS]
     if text[:3] in names:

@@ -1,5 +1,7 @@
+import pytest
+
 from earthlapse.grid import Grid, make_grid, overview_level, resolution_for, utm_epsg
-from earthlapse.place import square_around
+from earthlapse.place import Area, square_around
 
 
 def test_utm_zone_of_known_places():
@@ -37,3 +39,12 @@ def test_a_coarser_grid_keeps_the_corner_and_drops_a_partial_pixel():
     water = grid.coarser(2)
     assert (water.left, water.top, water.resolution, water.width, water.height) == (300000.0, 2100000.0, 20.0, 400, 400)
     assert grid.coarser(1) is grid
+
+
+def test_an_area_is_never_bigger_than_the_pictures_can_be_read_for():
+    # They have copies at 20, 40, 80 and 160 m, and asking for one that isn't there fails.
+    largest = make_grid(square_around(18.99, 73.07, 192_000, "x"))
+    assert largest.resolution == 160 and overview_level(10, largest.resolution) == 3
+    for area in (square_around(18.99, 73.07, 200_000, "x"), square_around(18.99, 73.07, 1e200, "x"), Area("World", -180, -90, 180, 90)):
+        with pytest.raises(ValueError, match="192 km is the most"):
+            make_grid(area)

@@ -204,3 +204,11 @@ def test_the_sheet_puts_the_name_at_the_right_of_the_credit_line_unless_left_out
     assert len(changed) > 0
     assert changed[:, 0].min() >= on.shape[0] - 22  # in the footer only
     assert changed[:, 1].min() > on.shape[1] // 2  # at its right: the credit, at its left, is untouched
+
+
+def test_a_video_that_ffmpeg_didnt_finish_is_an_error(monkeypatch, tmp_path):
+    import imageio_ffmpeg
+
+    monkeypatch.setattr(imageio_ffmpeg, "count_frames_and_secs", lambda path: (3, 0.3))
+    with pytest.raises(OSError, match="3 of 8 pictures"):
+        save_mp4(_noise_frames(count=3, size=(64, 48)), tmp_path / "t.mp4", fps=10, hold_s=0.2, fade_s=0.1, last_hold_s=0.2)

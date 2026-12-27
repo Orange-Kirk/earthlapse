@@ -12,6 +12,8 @@ from .place import Area
 
 SENTINEL2_RES_M = 10  # Sentinel-2's sharpest bands have 10 m pixels
 MAX_PIXELS = 1200  # longest side; past this we use coarser pixels so runs stay quick
+MAX_RES_M = 160  # the pictures' coarsest zoomed-out copy: a bigger area couldn't be read at all
+MAX_AREA_M = MAX_PIXELS * MAX_RES_M
 
 
 @dataclass(frozen=True)
@@ -60,10 +62,14 @@ def resolution_for(longest_m: float, max_pixels: int = MAX_PIXELS) -> int:
 
 
 def make_grid(area: Area, max_pixels: int = MAX_PIXELS) -> Grid:
+    longest = max(area.size_m())
+    if longest > MAX_AREA_M * 1.001:  # a size of exactly the most can come out a hair bigger
+        raise ValueError(f"the area is {longest / 1000:,.0f} km across, and {MAX_AREA_M / 1000:.0f} km is the most that works")
     lat, lon = area.center
     epsg = utm_epsg(lat, lon)
     left, bottom, right, top = transform_bounds("EPSG:4326", f"EPSG:{epsg}", *area.bbox, densify_pts=21)
-    res = resolution_for(max(right - left, top - bottom), max_pixels)
+    # On the UTM grid the box is turned a little, so it gets a bit bigger: at the limit, that is let through.
+    res = min(resolution_for(max(right - left, top - bottom), max_pixels), MAX_RES_M)
     # Snap outwards to whole pixels. Sentinel-2 tiles start on whole multiples of 10 m in their UTM
     # zone, so a snapped grid in the same zone takes their pixels as they are, with no resampling blur.
     left = math.floor(left / res) * res

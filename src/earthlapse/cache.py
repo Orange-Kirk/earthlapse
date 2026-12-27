@@ -27,6 +27,11 @@ def default_root() -> Path:
     return (Path(base) if base else Path.home() / ".cache") / "earthlapse"
 
 
+# Answers that couldn't be written to the disk, and when they came. Without them, an agent's follow-up
+# calls would each ask the shared, free place search for the same name again.
+_unwritten: dict[Path, tuple[float, Any]] = {}
+
+
 def make_key(*parts: object) -> str:
     """A short, stable file name for anything we can describe with a few values."""
     return hashlib.sha1("|".join(str(p) for p in parts).encode()).hexdigest()[:24]
@@ -36,6 +41,7 @@ class Cache:
     def __init__(self, enabled: bool = True, root: Path | None = None) -> None:
         self.enabled = enabled
         self.root = root or default_root()
+        self.trouble: OSError | None = None  # why something couldn't be kept; the work goes on without it
 
     def _path(self, kind: str, key: str, suffix: str) -> Path:
         return self.root / kind / f"{key}{suffix}"
@@ -87,6 +93,9 @@ class Cache:
         if not self.enabled:
             return None
         path = self._path(kind, key, ".json")
+        if path in _unwritten:
+            when, value = _unwritten[path]
+            return value if max_age_s is None or time.time() - when <= max_age_s else None
         try:
             if max_age_s is not None and time.time() - path.stat().st_mtime > max_age_s:
                 return None
@@ -95,8 +104,15 @@ class Cache:
             return None
 
     def put_json(self, kind: str, key: str, value: Any) -> None:
-        if self.enabled:
-            self._write(self._path(kind, key, ".json"), lambda f: f.write(json.dumps(value).encode()))
+        if not self.enabled:
+            return
+        path = self._path(kind, key, ".json")
+        try:
+            self._write(path, lambda f: f.write(json.dumps(value).encode()))
+            _unwritten.pop(path, None)
+        except OSError as error:  # a full disk, or a folder that can't be written
+            self.trouble = error
+            _unwritten[path] = (time.time(), value)
 
     def get_array(self, kind: str, key: str) -> np.ndarray | None:
         if not self.enabled:
@@ -109,4 +125,7 @@ class Cache:
 
     def put_array(self, kind: str, key: str, array: np.ndarray) -> None:
         if self.enabled:
-            self._write(self._path(kind, key, ".npz"), lambda f: np.savez_compressed(f, a=array))
+            try:
+                self._write(self._path(kind, key, ".npz"), lambda f: np.savez_compressed(f, a=array))
+            except OSError as error:
+                self.trouble = error

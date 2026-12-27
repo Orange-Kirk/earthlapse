@@ -91,9 +91,10 @@ class Job:
 
 
 _jobs: dict[tuple, Job] = {}
+_ours: set[Path] = set()  # files named by an agent that this server was asked to write, so may write again
 
 # The pipeline's messages name command-line flags; agents know these as tool arguments.
-_ARGUMENT_NAMES = {"--from": "from_year", "--to": "to_year", "--months": "months", "--size": "size", "--center": "center", "--bbox": "bbox"}
+_ARGUMENT_NAMES = {"--from": "from_year", "--to": "to_year", "--months": "months", "--size": "size", "--center": "center", "--bbox": "bbox", "--width": "width"}
 
 
 def _wait_budget() -> float:
@@ -119,17 +120,27 @@ def _for_agents(text: str) -> str:
 
 
 def _target(out: str | None, fmt: str) -> Path | None:
-    """The file to write, if the agent named one. Its extension, if it has one, decides the format."""
+    """The file to write, if the agent named one, with links and ".." followed to where they lead.
+    Its extension, if it has one, decides the format."""
     if not out:
         return None
     path = Path(out).expanduser()
-    if not path.is_absolute():
-        path = output_folder() / path
     if not path.suffix:
-        return path.with_suffix(f".{fmt}")
+        path = path.with_suffix(f".{fmt}")
     if path.suffix.lower() not in FORMATS:
         raise ValueError(f"out must end in {', '.join(FORMATS)}, or have no extension")
-    return path
+    folder = output_folder()
+    target = (folder / path).resolve()  # a full path stays as it is
+    if not path.is_absolute() and not target.is_relative_to(folder):
+        raise ValueError(f"out leads out of the output folder, {folder}: give a name inside it, or a full path")
+    return target
+
+
+def _check_free(target: Path) -> None:
+    """An agent can be mistaken, or be talked into something by a page it read, so it may not write
+    over somebody's own video. Files in the output folder are earthlapse's, and can be made again."""
+    if target.exists() and target not in _ours and not target.is_relative_to(output_folder()):
+        raise ToolError(f"{target} exists already, and earthlapse didn't make it just now. Choose another name for out.")
 
 
 def _tool_error(error: Exception, place: str | None) -> ToolError:
@@ -350,7 +361,8 @@ async def timelapse(
         str | None,
         Field(
             description="File to save to. A bare name or relative path goes inside the output folder "
-            "(~/earthlapse, or $EARTHLAPSE_OUT). By default: <place>_<first>-<last>.<format> there."
+            "(~/earthlapse, or $EARTHLAPSE_OUT). By default: <place>_<first>-<last>.<format> there. "
+            "Outside that folder, a file that exists already isn't written over."
         ),
     ] = None,
 ) -> CallToolResult:
@@ -380,6 +392,9 @@ async def timelapse(
     if job is None:
         for old in [k for k, j in _jobs.items() if j.future.done()]:
             del _jobs[old]  # results nobody came back for; the disk cache makes a rerun quick anyway
+        if target:
+            _check_free(target)
+            _ours.add(target)
         progress = Progress()
         future = _builder.submit(
             make_timelapse,

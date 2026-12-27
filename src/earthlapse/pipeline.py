@@ -6,8 +6,11 @@ server talks to the agent over stdout and a stray print would break that convers
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import secrets
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,7 +25,18 @@ from .cache import Cache
 from .composite import GREEN_NDVI
 from .grid import Grid, make_grid
 from .place import Area, resolve_area
-from .render import GIF_MAX_BYTES, annotate, apply_stretch, contact_sheet, remove_haze, resize, save_animation, white_point
+from .render import (
+    GIF_MAX_BYTES,
+    MAX_SIDE_PX,
+    annotate,
+    apply_stretch,
+    contact_sheet,
+    label_bars,
+    remove_haze,
+    resize,
+    save_animation,
+    white_point,
+)
 from .stac import clearest_months, month_label, parse_months, period
 from .timelapse import Progress, YearFrame, build_years, too_bright
 
@@ -116,6 +130,9 @@ def make_plan(
         raise ValueError("--from must not be after --to")
     if first < FIRST_YEAR:
         raise ValueError(f"Sentinel-2 started in mid-{FIRST_YEAR}, so --from must be {FIRST_YEAR} or later")
+    today = date.today()
+    if last is not None and last > today.year:  # each year is a question to a free catalogue
+        raise ValueError(f"--to {last} is in the future: {today.year} is the last year there can be pictures of")
     chosen = parse_months(months)  # a typo here should fail before anything is looked up
     auto = chosen is None
 
@@ -128,7 +145,6 @@ def make_plan(
         f"{grid.resolution:g} m pixels ({grid.width} × {grid.height})"
     )
 
-    today = date.today()
     if auto:
         reference = today.year - 1
         chosen = clearest_months(*area.center, reference, cache)
@@ -269,6 +285,31 @@ def _save_geotiff(path: Path, grid: Grid, rgb: np.ndarray, valid: np.ndarray, ye
         tif.update_tags(TIFFTAG_COPYRIGHT=credit(year, year))
 
 
+def check_places(out: Path | None, folders: list[Path]) -> None:
+    """Stop before the downloads, not after them, if the files can't be written."""
+    if out is not None and out.is_dir():
+        raise IsADirectoryError(errno.EISDIR, "There is a folder with that name", str(out))
+    if out is not None and out.exists() and not os.access(out, os.W_OK):
+        raise PermissionError(errno.EACCES, "That file is write-protected", str(out))
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+
+
+def _save_whole(frames: list[Image.Image], path: Path, seconds: float | None, max_bytes: int) -> int:
+    """`save_animation` under another name first, so a run that is stopped or finds the disk full
+    leaves the file that was there before as it was."""
+    path = path.resolve()  # where a link points to, so the link stays one
+    partial = path.with_name(f".earthlapse-{secrets.token_hex(6)}{path.suffix}")
+    try:
+        width = save_animation(frames, partial, seconds=seconds, max_bytes=max_bytes)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+    return width
+
+
 def make_timelapse(
     plan: Plan,
     cache: Cache,
@@ -295,11 +336,20 @@ def make_timelapse(
     Without `watermark`, the pictures leave out the tool's name (see `render.annotate`).
     """
     started = time.time()
+    height = round(plan.grid.height * width / plan.grid.width) + sum(label_bars(width))
+    if max(width, height) > MAX_SIDE_PX:
+        raise ValueError(
+            f"each picture would be {width:,} x {height:,} pixels, and {MAX_SIDE_PX:,} is the most a side can have: "
+            "choose a smaller --width, or a box that isn't so narrow"
+        )
+    check_places(out, [d for d in (out.parent if out else folder, frames_dir, geotiff_dir) if d is not None])
     years, months = plan.years, plan.months
     log(f"Building {years[0]}–{years[-1]}:")
     frames = build_years(
         plan.area, plan.grid, years, months, cache, log, max_passes=max_passes, progress=progress, water=water, green=green
     )
+    if cache.trouble:
+        log(f"  the downloads couldn't be kept for next time: {cache.trouble}")
     for frame in frames:
         in_progress = plan.unfinished(frame.year)
         if frame.composite is None:
@@ -345,9 +395,7 @@ def make_timelapse(
 
     if out is None:
         out = folder / f"{slugify(label)}_{usable[0].year}-{usable[-1].year}{ext}"
-    if out.parent != Path():
-        out.parent.mkdir(parents=True, exist_ok=True)
-    written = save_animation(rendered, out, seconds=seconds, max_bytes=max_bytes)
+    written = _save_whole(rendered, out, seconds, max_bytes)
     if progress is not None:
         progress.step()
     return Result(

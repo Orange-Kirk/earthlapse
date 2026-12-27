@@ -1,4 +1,8 @@
-from datetime import date
+import http.client
+import io
+import os
+import time
+from datetime import date, timedelta
 
 import pytest
 
@@ -15,6 +19,7 @@ from earthlapse.stac import (
     clearest_months,
     coverage,
     dedupe,
+    find_scenes,
     footprint,
     month_label,
     parse_months,
@@ -219,3 +224,36 @@ def test_best_window_skips_snowy_winters_far_north():
     assert best_window(sunny_winter, allowed=allowed_months(55)) == (5, 7)
     assert allowed_months(-40) == {1, 2, 3, 10, 11, 12}
     assert allowed_months(10) == set(range(1, 13))
+
+
+def test_a_list_from_before_the_last_passes_came_in_isnt_kept_for_good(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(stac, "_search_all", lambda body: asked.append(body) or [])
+    cache, end = Cache(root=tmp_path), date.today() - timedelta(days=45)
+
+    def questions(days_old):
+        """How many the same search needs when the list it finds was written so many days ago."""
+        for path in (tmp_path / "scenes").glob("*.json"):
+            os.utime(path, (time.time() - days_old * 86400,) * 2)
+        asked.clear()
+        find_scenes(BOX, end - timedelta(days=80), end, cache)
+        return len(asked)
+
+    assert questions(0) == len(stac.COLLECTIONS)  # nothing there yet
+    assert questions(2) == 0  # written 43 days after the end: complete
+    assert questions(60) == len(stac.COLLECTIONS)  # written 15 days before the end: passes are missing
+
+
+class CutOff(io.BytesIO):
+    def read(self, *args):
+        raise http.client.IncompleteRead(b"{", 500)
+
+
+@pytest.mark.parametrize("bad", [CutOff, lambda: io.BytesIO(b"<html>Log in to the Wi-Fi</html>"), lambda: io.BytesIO(b'{"code": 500}')])
+def test_half_an_answer_is_asked_for_again_and_then_a_network_problem(monkeypatch, bad):
+    answers = [bad(), io.BytesIO(b'{"features": []}'), bad(), bad(), bad()]
+    monkeypatch.setattr(stac.urllib.request, "urlopen", lambda request, timeout: answers.pop(0))
+    monkeypatch.setattr(stac.time, "sleep", lambda seconds: None)
+    assert stac._post({}) == {"features": []}
+    with pytest.raises(ConnectionError, match="couldn't be read"):
+        stac._post({})

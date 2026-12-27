@@ -172,6 +172,43 @@ def test_an_out_extension_that_isnt_an_animation_is_refused(downloads):
     assert result.is_error and ".webp" in result.content[0].text
 
 
+def test_a_relative_name_cant_lead_out_of_the_output_folder(downloads, tmp_path):
+    film = tmp_path / "film.mp4"
+    film.write_bytes(b"somebody's film")
+    (tmp_path / "out").mkdir()
+    names = ["../film.mp4", "a/../../film.mp4"]
+    try:
+        (tmp_path / "out" / "link.mp4").symlink_to(film)
+        names.append("link.mp4")
+    except OSError:
+        pass  # Windows lets only some people make links
+    for name in names:
+        result = call({"place": "Test Place", "from_year": 2025, "to_year": 2026, "out": name})
+        assert result.is_error and "output folder" in result.content[0].text
+    assert film.read_bytes() == b"somebody's film"
+
+
+def test_a_file_elsewhere_is_never_written_over_unless_it_was_made_here(downloads, tmp_path, monkeypatch):
+    film, new = tmp_path / "film.mp4", tmp_path / "new.webp"
+    film.write_bytes(b"somebody's film")
+    asked = {"place": "Test Place", "from_year": 2025, "to_year": 2026}
+    result = call({**asked, "out": str(film)})
+    assert result.is_error and "exists already" in result.content[0].text
+    assert film.read_bytes() == b"somebody's film"
+
+    # A new file there is fine, also when the call that collects it comes after it was written...
+    monkeypatch.setenv("EARTHLAPSE_MCP_WAIT", "0")
+    downloads.clear()
+    assert call({**asked, "out": str(new)}).structured_content["status"] in ("queued", "running")
+    downloads.set()
+    next(iter(mcp_server._jobs.values())).future.result(timeout=10)
+    assert new.exists()
+    monkeypatch.setenv("EARTHLAPSE_MCP_WAIT", "10")
+    assert call({**asked, "out": str(new)}).structured_content["status"] == "done"
+    # ...and so is making it again with other years.
+    assert call({**asked, "from_year": 2024, "out": str(new)}).structured_content["frames"] == 3
+
+
 def test_water_numbers_come_back_only_when_asked(downloads):
     plain = call({"place": "Test Place", "from_year": 2024, "to_year": 2025})
     assert "water" not in plain.structured_content and "water_km2" not in plain.structured_content["years"][0]

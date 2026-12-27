@@ -131,6 +131,9 @@ def test_seconds_sets_year_duration_and_keeps_last_pause(monkeypatch, tmp_path):
         ["timelapse", "x", "--from", "2014"],  # before Sentinel-2
         ["timelapse", "x", "--from", "2024", "--to", "2020"],  # backwards
         ["timelapse", "x", "--sheet", "years.txt"],  # a sheet is a picture
+        ["timelapse", "x", "--to", "3000"],  # a question to the free catalogue for each year until then
+        ["timelapse", "x", "--max-passes", "0"],
+        ["timelapse", "x", "--months", "²"],  # a digit to isdigit(), but not to int()
     ],
 )
 def test_bad_arguments_are_refused_before_any_download(monkeypatch, tmp_path, argv):
@@ -351,3 +354,50 @@ def test_a_timeout_is_a_network_problem_not_a_traceback(monkeypatch, capsys):
     monkeypatch.setattr(pipeline, "clearest_months", slow)
     assert cli.main(["timelapse", "Test Place", "--no-cache", "--quiet"]) == 3
     assert "network problem: timed out" in capsys.readouterr().err
+
+
+def no_downloads(monkeypatch):
+    monkeypatch.setattr(pipeline, "resolve_area", lambda *a, **k: (Area("Test Place", 13.70, 52.36, 13.76, 52.40), []))
+    monkeypatch.setattr(pipeline, "clearest_months", lambda *a, **k: (1, 3))
+    monkeypatch.setattr(pipeline, "build_years", lambda *a, **k: pytest.fail("should stop before the downloads"))
+
+
+def test_a_place_that_cant_be_written_is_found_out_before_the_downloads(monkeypatch, tmp_path, capsys):
+    no_downloads(monkeypatch)
+    (tmp_path / "folder.gif").mkdir()
+    (tmp_path / "file").write_text("not a folder")
+    argv = ["timelapse", "x", "--from", "2024", "--to", "2025", "--no-cache", "--quiet"]
+    for bad in (["--out", "folder.gif"], ["--out", "file/t.gif"], ["--out", "t.gif", "--frames-dir", "file/years"], ["--sheet", "file/years.jpg"]):
+        assert cli.main(argv + [str(tmp_path / part) if "." in part or "/" in part else part for part in bad]) == 1
+        assert "can't read or write a file" in capsys.readouterr().err
+
+
+def test_a_box_too_narrow_to_draw_is_refused_before_the_downloads(monkeypatch, tmp_path, capsys):
+    no_downloads(monkeypatch)
+    monkeypatch.setattr(pipeline, "resolve_area", lambda *a, **k: (Area("Strip", 73.0, 18.0, 73.001, 18.9), []))
+    assert cli.main(["timelapse", "x", "--from", "2024", "--to", "2025", "--no-cache", "--out", str(tmp_path / "t.webp")]) == 2
+    assert "isn't so narrow" in capsys.readouterr().err
+
+
+def test_a_write_that_breaks_off_leaves_the_earlier_file_as_it_was(monkeypatch, tmp_path, capsys):
+    def full_disk(frames, path, **options):
+        path.write_bytes(b"half")
+        raise OSError(28, "No space left on device")
+
+    argv = ["timelapse", "Test Place", "--from", "2024", "--to", "2026"]
+    _, _, out = run(monkeypatch, tmp_path, argv)
+    before = out.read_bytes()
+    monkeypatch.setattr(pipeline, "save_animation", full_disk)
+    assert run(monkeypatch, tmp_path, argv)[0] == 1
+    assert "No space left" in capsys.readouterr().err
+    assert out.read_bytes() == before and list(tmp_path.iterdir()) == [out]  # and nothing half-written lies around
+
+
+def test_a_cache_that_cant_be_written_doesnt_stop_the_work(tmp_path):
+    (tmp_path / "file").write_text("not a folder")
+    cache = Cache(root=tmp_path / "file")
+    cache.put_array("scl", make_key("a"), np.zeros(3))
+    assert cache.trouble is not None and cache.get_array("scl", make_key("a")) is None
+    # Answers stay in memory: an agent's follow-up calls mustn't ask the shared place search again.
+    cache.put_json("geocode", make_key("Patiala"), {"label": "Patiala"})
+    assert Cache(root=tmp_path / "file").get_json("geocode", make_key("Patiala")) == {"label": "Patiala"}

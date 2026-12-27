@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -116,7 +117,8 @@ def parse_center(text: str) -> tuple[float, float]:
 def parse_bbox(text: str) -> tuple[float, float, float, float]:
     west, south, east, north = _numbers(text, 4, "--bbox W,S,E,N")
     if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
-        raise ValueError(f"--bbox {text!r} is not west,south,east,north in degrees")
+        across = " (a box can't cross the date line: use --center and --size there)" if west > east else ""
+        raise ValueError(f"--bbox {text!r} is not west,south,east,north in degrees{across}")
     return west, south, east, north
 
 
@@ -195,6 +197,8 @@ def _search(query: str) -> list:
         raise  # no connection at all
     except TimeoutError as error:
         raise PlaceSearchFailed(slow, other) from error
+    except http.client.HTTPException as error:
+        raise PlaceSearchFailed(f"{server} broke off in the middle of its answer.", other) from error
     except ValueError as error:  # a web page or a message, not JSON
         raise PlaceSearchFailed(f"{server} sent back something that isn't a search answer.", other) from error
     if not isinstance(results, list):
