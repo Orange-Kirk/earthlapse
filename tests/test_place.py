@@ -65,7 +65,7 @@ def test_resolve_area_from_a_cached_place_makes_a_padded_square(tmp_path):
     cache = Cache(root=tmp_path)
     cache.put_json(
         "geocode",
-        make_key("nominatim-v3", "test airport"),
+        make_key("nominatim-v4", "test airport"),
         {"label": "Test Airport", "display_name": "Test Airport, Somewhere", "south": 18.98, "north": 19.0, "west": 73.04, "east": 73.09},
     )
     area, notes = resolve_area("Test Airport", None, None, "auto", cache)
@@ -85,7 +85,7 @@ def _cached_place(tmp_path, kind):
     cache = Cache(root=tmp_path)
     cache.put_json(
         "geocode",
-        make_key("nominatim-v3", "somewhere"),
+        make_key("nominatim-v4", "somewhere"),
         {"label": "Somewhere", "display_name": "Somewhere, Earth", "kind": kind, "south": 1.0, "north": 1.02, "west": 2.0, "east": 2.02},
     )
     return resolve_area("Somewhere", None, None, "auto", cache)[0]
@@ -181,6 +181,28 @@ def test_a_city_too_big_to_show_is_shown_around_its_centre(search, tmp_path, siz
     state["reply"] = [MATCH]  # a lake stays in the middle of its outline
     area, _ = resolve_area("Lake Mead", None, None, size, Cache(root=tmp_path / "b"))
     assert area.center == pytest.approx((36.2, -114.4))
+
+
+def test_an_island_on_the_date_line_uses_its_point_instead_of_longitude_zero(search, tmp_path):
+    asked, state = search
+    state["reply"] = [{
+        "name": "Taveuni", "display_name": "Taveuni, Fiji", "type": "island",
+        "lat": "-16.83", "lon": "-179.94", "boundingbox": ["-17.03", "-16.68", "-180", "180"],
+    }]
+    cache = Cache(root=tmp_path)
+    cache.put_json(  # an older answer has no point to use
+        "geocode", make_key("nominatim-v3", "taveuni"),
+        {"label": "Taveuni", "display_name": "Taveuni, Fiji", "south": -17.03, "north": -16.68, "west": -180, "east": 180},
+    )
+    area, notes = resolve_area("Taveuni", None, None, "auto", cache)
+    assert area.center == pytest.approx((-16.83, -179.94))
+    assert area.size_m()[0] == pytest.approx(MAX_SIDE_M)
+    assert "date line" in notes[-1]  # the box goes round the world, not the island
+
+    smaller, _ = resolve_area("Taveuni", None, None, "6km", cache)
+    assert smaller.center == pytest.approx(area.center)
+    assert smaller.size_m()[0] == pytest.approx(6000)
+    assert len(asked) == 1
 
 
 def refusal(code, reason):

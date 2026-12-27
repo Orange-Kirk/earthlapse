@@ -72,6 +72,11 @@ class Area:
         """(latitude, longitude) of the middle of the box."""
         return ((self.south + self.north) / 2, (self.west + self.east) / 2)
 
+    @property
+    def spans_date_line(self) -> bool:
+        """Nominatim can give a small island on the date line a box almost 360 degrees wide."""
+        return self.east - self.west > 180
+
     def size_m(self) -> tuple[float, float]:
         """Rough (width, height) in metres."""
         lat = self.center[0]
@@ -224,7 +229,7 @@ def _best(matches: list[dict]) -> dict:
 
 def geocode(query: str, cache: Cache) -> dict:
     """Look a place name up in OpenStreetMap (Nominatim). Answers are cached, so each name is asked once."""
-    key = make_key("nominatim-v3", query.strip().lower())
+    key = make_key("nominatim-v4", query.strip().lower())
     hit = cache.get_json("geocode", key)
     if hit is not None:
         return hit
@@ -243,7 +248,7 @@ def geocode(query: str, cache: Cache) -> dict:
         "west": outline.west,
         "east": outline.east,
     }
-    if match.get("addresstype") in CITIES:
+    if match.get("addresstype") in CITIES or outline.spans_date_line:
         hit["heart"] = [float(match["lat"]), float(match["lon"])]
     cache.put_json("geocode", key, hit)
     return hit
@@ -270,8 +275,13 @@ def resolve_area(
     outline = Area(hit["label"], hit["west"], hit["south"], hit["east"], hit["north"])
     lat, lon = outline.center
     fitting, note = fit_side(*outline.size_m())
-    if note and "heart" in hit:  # a city too big to show whole: the middle of its outline is often open country
+    if note and "heart" in hit:  # the middle of the outline can be outside the city, or half a world away
         lat, lon = hit["heart"]
+        if outline.spans_date_line:
+            note = (
+                f"the outline spans the date line, so this shows {fitting / 1000:g} km "
+                "around the point from the place search (use --size to change)"
+            )
     if side is None:
         side = fitting
         if note:
