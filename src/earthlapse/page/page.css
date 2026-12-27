@@ -153,6 +153,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 .play svg { display: block; width: 24px; height: 24px; margin: auto; fill: currentColor; }
 .play .i-pause, .play.on .i-play { display: none; }
 .play.on .i-pause { display: inline; }
+#save-picture { flex: none; width: 48px; height: 48px; padding: 0; border-radius: 50%; }
+#save-picture svg { width: 24px; height: 24px; margin: 0; }
 .line { flex: 1; min-width: 0; padding-top: 2px; }
 #when { display: block; appearance: none; width: 100%; height: 44px; margin: 0; background: none; cursor: pointer; }
 #when::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--edge); }
@@ -162,9 +164,12 @@ progress::-moz-progress-bar { background: var(--accent); }
 #when:focus-visible { outline: none; }
 #when:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--ink); outline-offset: 2px; }
 #when:focus-visible::-moz-range-thumb { outline: 3px solid var(--ink); outline-offset: 2px; }
-.ticks { position: relative; height: 18px; margin: -6px 12px 0; font-size: 12px; line-height: 18px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.ticks { container-type: inline-size; position: relative; height: 18px; margin: -6px 12px 0; font-size: 12px; line-height: 18px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .ticks span { position: absolute; transform: translateX(-50%); }
 .ticks span.on { color: var(--ink); font-weight: 700; }
+/* The room between Play and the camera depends on the picture as well as the screen. */
+@container (200px <= width < 340px) { .ticks.many span:nth-last-child(even) { display: none; } }
+@container (width < 200px) { .ticks span:not(:first-child, :last-child) { display: none; } }
 .pick > div { flex: 1; }
 /* what happened, year by year */
 .history h3 { margin: 18px 0 2px; font-size: 16px; line-height: 1.3; }
@@ -227,7 +232,6 @@ footer p { margin: 0; }
   .actions .plain { flex: 1 1 auto; }
   .modes button { padding: 0 11px; font-size: 14px; }
   .closer { padding: 0 11px 0 8px; font-size: 14px; }
-  .ticks.many span:nth-last-child(even) { display: none; }
   #credit { flex-basis: 100%; margin: 4px 0 0; }
 }
 /* while theme.js turns the page, everything gets its new colour at once */

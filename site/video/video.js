@@ -1,4 +1,4 @@
-// Makes the video behind the website's "Save video" button, inside the visitor's browser: what the earthlapse program
+// Makes the website's video or a single picture, inside the visitor's browser: what the earthlapse program
 // saves, drawn and timed as render.py's annotate and save_mp4 do it. page.js loads this when the button is pressed.
 //
 // The browser's own encoder packs the pictures (WebCodecs). The MP4 file around them is written here.
@@ -79,6 +79,14 @@ async function encode(film, size, config, tell, signal) {
 }
 
 // ---- drawing: render.py's label_bars and annotate ----
+
+// Keep all the detail that's there, but give the words at least as much room as in a 720 px video.
+export function makePicture(film, i) {
+  const picture = film.pictures[i], size = measure(picture, Math.max(720, picture.naturalWidth));
+  const canvas = Object.assign(document.createElement("canvas"), { width: size.width, height: size.height });
+  draw(canvas.getContext("2d"), film, size, i);
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
 
 function measure(picture, width) {
   const s = width / 720, px = (n) => Math.round(n * s); // everything is sized for a 720 px wide frame, then scaled

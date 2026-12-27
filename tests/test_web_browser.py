@@ -1,9 +1,11 @@
 """Exercise the shared page in Chromium using only invented pictures."""
 
 import json
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from PIL import Image
 
 from web_fixture import AREA
 
@@ -62,6 +64,7 @@ def test_make_a_timelapse_and_compare_its_years(tab):
     expect(browser_tab.get_by_role("heading", name=AREA.label, exact=True)).to_be_visible()
     year = browser_tab.get_by_role("slider", name="Year", exact=True)
     expect(year).to_have_attribute("aria-valuetext", "2024")
+    expect(browser_tab.locator("#save-picture")).to_be_hidden()  # the local app has its own Download link
     browser_tab.wait_for_function("() => document.querySelector('#pictures img')?.naturalWidth > 0")
     year.press("End")
     expect(year).to_have_attribute("aria-valuetext", "2026")
@@ -77,6 +80,38 @@ def test_make_a_timelapse_and_compare_its_years(tab):
     divider = browser_tab.get_by_role("slider", name="How much of the earlier picture shows")
     divider.press("Home")
     expect(divider).to_have_attribute("aria-valuenow", "0")
+
+
+def test_save_the_year_on_screen_without_a_video_encoder(tab, page):
+    browser_tab, origin = tab
+    browser_tab.set_viewport_size({"width": 360, "height": 740})
+    browser_tab.add_init_script("delete window.VideoEncoder")
+    place = {**page.make()["place"], "file": None}
+    # Only the second picture is lime, so a correct filename alone won't pass.
+    place["years"][-1]["picture"] = (
+        'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60">'
+        '<rect width="80" height="60" fill="lime"/></svg>'
+    )
+    video = Path(__file__).parents[1] / "site" / "video" / "video.js"
+    browser_tab.route("**/places.json", lambda route: route.fulfill(json={"places": [place], "video": "./video.js"}))
+    browser_tab.route("**/video.js", lambda route: route.fulfill(path=video, content_type="text/javascript"))
+    browser_tab.goto(origin)
+    browser_tab.get_by_role("slider", name="Year", exact=True).press("End")
+    save = browser_tab.get_by_role("button", name="Save 2026 as PNG", exact=True)
+    expect(save).to_be_visible()
+    with browser_tab.expect_download() as saving:
+        save.click()
+    picture = saving.value
+    assert picture.suggested_filename.startswith("test-place_2026_")
+    with Image.open(picture.path()) as image:
+        assert image.format == "PNG"
+        rgb = image.convert("RGB")
+        x = image.width // 2
+        assert rgb.getpixel((x, image.height // 2)) == (0, 255, 0)
+        for y in (0, image.height - 1):  # a bar above and below the picture
+            assert rgb.getpixel((x, y)) != (0, 255, 0)
+    browser_tab.get_by_role("button", name="Before and after").click()
+    expect(browser_tab.locator("#save-picture")).to_be_hidden()
 
 
 def test_theme_survives_reload(tab):

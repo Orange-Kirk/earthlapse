@@ -247,6 +247,8 @@ function go(index) {
   images.forEach((img, i) => { img.classList.toggle("on", i <= at); img.setAttribute("aria-hidden", String(i !== at)); });
   $("when").value = at;
   $("when").setAttribute("aria-valuetext", y.year);
+  savePicture.title = `Save ${y.year} as PNG`;
+  savePicture.setAttribute("aria-label", savePicture.title);
   [...$("ticks").children].forEach((tick, i) => tick.classList.toggle("on", i === at));
   markHistory(y.year);
   text("year", y.year);
@@ -409,10 +411,12 @@ $("share").addEventListener("click", async () => {
 });
 $("when").addEventListener("input", () => { pause(); go(Number($("when").value)); });
 
-// ---- a video to keep ----
+// ---- a picture or video to keep ----
 
 // The program behind `earthlapse web` has saved a file already: there, the Download link has it. On the website the browser
-// makes the video, if it can. That's why the buttons for it are made here.
+// makes the files. The camera goes with the year slider, so it disappears in Before and after too.
+const savePicture = extra("button", "save-picture", "plain", "", "M3 7.5h4L9 4h6l2 3.5h4v12H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0");
+$("years-controls").append(savePicture);
 const saveVideo = extra("button", "save-video", "plain", "Save video", "M12 3.5v10M7.5 9.5l4.5 4.5 4.5-4.5M5 15v4a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-4");
 const shareVideo = extra("button", "share-video", "plain", "Share video", "M4 6.5h11v11H4zM15 11l5-3v8l-5-3");
 const videoNote = extra("p", "video-note", "help", "");
@@ -464,9 +468,24 @@ function filmOf(place) { // the pictures on screen, and what site/video/video.js
   };
 }
 
+async function saveYear(module) {
+  pause();
+  // Take the year now: the slider can move while the picture is loading.
+  const set = seen, index = at, film = filmOf(shown), name = fileName(shown, set, film.years[index]);
+  try {
+    const { makePicture } = await import(module);
+    await film.pictures[index].decode();
+    const made = await makePicture(film, index);
+    if (!made) throw new Error("No PNG");
+    if (seen === set) download(new File([made], name, { type: "image/png" }));
+  } catch {
+    if (seen === set) noteVideo("The picture couldn't be saved. Reload the page to try again.");
+  }
+}
+
 saveVideo.addEventListener("click", async () => {
   if (video) return video.file && download(video.file); // or else it is being made
-  const place = shown, name = videoName(place, seen), film = filmOf(place), mine = video = { stop: new AbortController(), file: null };
+  const place = shown, name = fileName(place, seen), film = filmOf(place), mine = video = { stop: new AbortController(), file: null };
   const tell = (part) => { if (video === mine) say(saveVideo, `Making… ${Math.floor(100 * part)}%`); };
   noteVideo("");
   tell(0);
@@ -509,10 +528,11 @@ function download(file) {
 function megabytes(file) { return `${(file.size / 1e6).toFixed(1)} MB`; }
 
 // Named as the program does it: navi-mumbai-international-airport_2017-2026_jan-apr_8.1km.mp4
-function videoName(place, set) {
+function fileName(place, set, year) {
   const name = place.title.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
-  const years = [set.years[0], set.years.at(-1)].map((y) => y.year).join("-"), when = set === place ? place.months.toLowerCase().replace("–", "-") : "up-close";
-  return `${[...name].slice(0, 60).join("")}_${years}_${when}_${Number(set.size_km[0].toFixed(1))}km.mp4`;
+  const years = year ?? `${set.years[0].year}-${set.years.at(-1).year}`;
+  const when = set === place ? place.months.toLowerCase().replace("–", "-") : "up-close";
+  return `${[...name].slice(0, 60).join("")}_${years}_${when}_${Number(set.size_km[0].toFixed(1))}km.${year ? "png" : "mp4"}`;
 }
 
 // ---- more to do with it, on the website ----
@@ -1127,10 +1147,14 @@ async function start() {
     $("place").placeholder = "City, lake or airport";
     text("go", "Search");
   }
-  if (data.video) canFilm().then((can) => {
-    videoFile = can ? data.video : "";
-    offerVideo();
-  });
+  if (data.video) {
+    savePicture.hidden = false; // drawing one year doesn't need a video encoder
+    savePicture.addEventListener("click", () => saveYear(data.video));
+    canFilm().then((can) => {
+      videoFile = can ? data.video : "";
+      offerVideo();
+    });
+  }
   $("empty").hidden = !data.app;
   drawCards();
   if (data.globe && has3d()) globeFile = data.globe;
