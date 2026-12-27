@@ -11,7 +11,7 @@ from PIL import Image
 import earthlapse.cli as cli
 import earthlapse.pipeline as pipeline
 from earthlapse.cache import Cache, make_key
-from earthlapse.composite import Composite, Water
+from earthlapse.composite import Composite, Cover, Water
 from earthlapse.grid import Grid
 from earthlapse.place import Area, PlaceSearchFailed
 from earthlapse.timelapse import YearFrame
@@ -29,7 +29,8 @@ def test_cache_in_shared_folder(tmp_path, monkeypatch, capsys):
     key = make_key("test")
     cache.put_json("months", key, [4, 6])
     cache.put_array("visual", key, np.zeros((3, 2, 2)))
-    entries = [root / "months" / f"{key}.json", root / "visual" / f"{key}.npz"]
+    cache.put_array("vegetation", key, np.zeros((2, 2, 2)))
+    entries = [root / "months" / f"{key}.json", root / "visual" / f"{key}.npz", root / "vegetation" / f"{key}.npz"]
     size = sum(path.stat().st_size for path in entries)
     others = [root / "notes", root / "months" / "notes.json", root / "visual" / f"{key}.json",
               root / "other" / f"{key}.npz"]
@@ -68,14 +69,16 @@ def run(monkeypatch, tmp_path, argv, months=(7, 9), today=date(2027, 1, 15), out
     monkeypatch.setattr(pipeline, "resolve_area", lambda *a, **k: (Area("Test Place", 13.70, 52.36, 13.76, 52.40), []))
     monkeypatch.setattr(pipeline, "clearest_months", lambda *a, **k: months)
 
-    def fake_build_years(area, grid, years, months_, cache, log, max_passes=6, progress=None, water=False):
-        seen["years"], seen["water"] = years, water
+    def fake_build_years(area, grid, years, months_, cache, log, max_passes=6, progress=None, water=False, green=False):
+        seen["years"], seen["water"], seen["green"] = years, water, green
         rng = np.random.default_rng(1)
         frames = []
         for i, year in enumerate(years):
             frame = YearFrame(year, Composite(rng.integers(20, 200, (3, 60, 60), dtype=np.uint8), 3, 1.0, 0.0, 0.0))
             if water:
                 frame.water = Water(km2=12.3 - i, unseen_km2=0.0, box_km2=20.0, pixel_m=20.0)
+            if green and i == 0:
+                frame.green = Cover(km2=6.18, unseen_km2=4.0, box_km2=20.0, pixel_m=10.0)
             frames.append(frame)
         return frames
 
@@ -213,9 +216,22 @@ def test_a_quoted_tilde_still_means_the_home_folder(monkeypatch, tmp_path):
     assert not (Path.cwd() / "~").exists()
 
 
+def test_green_reports_the_months_cutoff_and_gaps_alongside_water(monkeypatch, tmp_path, capsys):
+    argv = ["timelapse", "Test Place", "--from", "2024", "--to", "2025", "--months", "7-9", "--water", "--green"]
+    code, seen, out = run(monkeypatch, tmp_path, argv, quiet=False)
+    captured = capsys.readouterr()
+    assert code == 0 and seen["green"] and seen["water"]
+    assert captured.out.strip() == str(out)
+    assert "Open water" in captured.err and "Green vegetation" in captured.err
+    assert "Jul" in captured.err and "Sep" in captured.err and "NDVI" in captured.err and "0.30" in captured.err
+    assert "2024  6.2 km²" in captured.err and "20%" in captured.err
+    assert "2025  not measured" in captured.err
+
+
 def test_water_is_measured_only_when_asked_and_reported_on_stderr(monkeypatch, tmp_path, capsys):
     code, seen, out = run(monkeypatch, tmp_path, ["timelapse", "Test Place", "--from", "2024", "--to", "2026"], quiet=False)
     assert code == 0 and seen["water"] is False and "Open water" not in capsys.readouterr().err
+    assert seen["green"] is False
 
     argv = ["timelapse", "Test Place", "--from", "2024", "--to", "2026", "--water"]
     code, seen, out = run(monkeypatch, tmp_path, argv, quiet=False)
@@ -293,7 +309,7 @@ def test_max_mb_works_without_out(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "resolve_area", lambda *a, **k: (Area("Test Place", 13.70, 52.36, 13.76, 52.40), []))
     monkeypatch.setattr(pipeline, "clearest_months", lambda *a, **k: (7, 9))
 
-    def fake_build_years(area, grid, years, months_, cache, log, max_passes=6, progress=None, water=False):
+    def fake_build_years(area, grid, years, months_, cache, log, max_passes=6, progress=None, water=False, green=False):
         rng = np.random.default_rng(1)
         return [YearFrame(year, Composite(rng.integers(20, 200, (3, 60, 60), dtype=np.uint8), 3, 1.0, 0.0, 0.0)) for year in years]
 

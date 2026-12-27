@@ -3,7 +3,7 @@ import pytest
 
 import earthlapse.timelapse as timelapse
 from earthlapse.cache import Cache
-from earthlapse.grid import make_grid
+from earthlapse.grid import Grid, make_grid
 from earthlapse.pipeline import STAGES
 from earthlapse.place import Area
 from earthlapse.stac import Scene
@@ -54,6 +54,62 @@ class Stages(Progress):
     def begin(self, stage, total):
         self.seen.append(stage)
         super().begin(stage, total)
+
+
+def test_green_corrects_each_tile_before_joining_and_counts_each_pass_once(monkeypatch, tmp_path):
+    grid = Grid(32636, 300000, 3300000, 10, 30, 20)
+    # Two overlapping tiles on day 1, only the second with the extra 1000. The whole box
+    # is green (NDVI 1/3), but without the correction tile B would read 1/5.
+    scenes = [
+        Scene(f"S2A_{tile}", "test", date, tile, 0, tile + "pic", tile + "scl", red=tile + "red", nir=tile + "nir")
+        for tile, date in [("A", "2024-07-01"), ("B", "2024-07-01"), ("C", "2024-07-06")]
+    ]
+    monkeypatch.setattr(timelapse, "find_scenes", lambda *args: scenes)
+    calls = []
+
+    def image(href, grid, *args):
+        calls.append(href)
+        tile, band = href[0], href[1:]
+        value = {"red": 1000, "nir": 1000 if tile == "C" else 2000, "pic": 103, "scl": 4}[band]
+        if tile == "B" and band in ("red", "nir"):
+            value += 1000
+        layer = np.full((grid.height, grid.width), value, np.uint16)
+        if tile == "A":
+            layer[:, 20:] = 0
+        if tile == "B":
+            layer[:, :10] = 0
+        return np.stack([layer] * 3).astype(np.uint8) if band == "pic" else layer
+
+    monkeypatch.setattr(timelapse, "read_on_grid", image)
+    args = (BOX, grid, [2024], (7, 7), Cache(root=tmp_path), lambda _: None)
+    plain, = build_years(*args)
+    assert plain.green is None and not any(href.endswith(("red", "nir")) for href in calls)
+    frame, = build_years(*args, green=True)
+    assert frame.green.km2 == pytest.approx(0.03)  # green in one of two passes over 0.06 km²
+    assert frame.green.unseen_km2 == 0 and frame.water is None
+    assert np.array_equal(frame.composite.image, plain.composite.image)
+    calls.clear()
+    again, = build_years(*args, green=True)
+    assert again.green == frame.green and not calls
+
+
+def test_green_excludes_clouds_and_snow_and_reports_a_missing_band(monkeypatch, tmp_path):
+    grid = Grid(32636, 300000, 3300000, 10, 20, 20)
+    scene, _ = tile("S2A_T36RUU_20240701", "2024-07-01", [])
+    monkeypatch.setattr(timelapse, "find_scenes", lambda *args: [scene])
+    scl = np.full((20, 20), 4, np.uint8)
+    scl[:, :2] = 9  # cloud, grown by two pixels
+    scl[:, -4:] = 11  # snow
+    red = np.full(scl.shape, 1000, np.uint16)
+    reads = {"scl": scl, "visual": np.full((3, 20, 20), 103, np.uint8), "vegetation": np.stack([red, 2 * red])}
+    monkeypatch.setattr(timelapse, "_read", lambda scene, asset, *args: reads.get(asset))
+    args = (BOX, grid, [2024], (7, 7), Cache(root=tmp_path), lambda _: None)
+    frame, = build_years(*args, green=True)
+    assert frame.green.unseen_km2 == pytest.approx(0.008)
+    assert frame.green.km2 == pytest.approx(0.024)
+    del reads["vegetation"]
+    missing, = build_years(*args, green=True)
+    assert missing.green is None and missing.composite is not None
 
 
 def build(monkeypatch, tmp_path, ground, failures=None):

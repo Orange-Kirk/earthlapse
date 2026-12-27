@@ -42,7 +42,7 @@ class Cache:
 
     def _entries(self) -> Iterator[Path]:
         """A shared cache root can contain other files, even inside these folders."""
-        kinds = {".json": ("geocode", "scenes", "months"), ".npz": ("scl", "visual", "water", "colour")}
+        kinds = {".json": ("geocode", "scenes", "months"), ".npz": ("scl", "visual", "water", "vegetation", "colour")}
         for suffix, folders in kinds.items():
             for folder in folders:
                 directory = self.root / folder

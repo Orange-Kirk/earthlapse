@@ -104,10 +104,10 @@ WATER_RES_M = 20.0  # water is measured on pixels no finer than the cloud map's:
 
 
 @dataclass
-class Water:
-    """Open water inside the box in one period."""
+class Cover:
+    """Area covered by water or green vegetation inside the box in one period."""
 
-    km2: float  # each pixel counted by the share of its clear views that showed water
+    km2: float  # each pixel counted by the share of its clear views that showed it
     unseen_km2: float  # never seen clearly (cloud every time, or outside every pass): could be anything
     box_km2: float
     pixel_m: float
@@ -127,25 +127,30 @@ def water_view(bands: np.ndarray, mask: np.ndarray, snow: np.ndarray) -> tuple[n
     return clear, clear & (green > nir) & ~snow
 
 
-def water_area(views: list[tuple[np.ndarray, np.ndarray]], pixel_m: float) -> Water:
-    """km² of open water from several passes' `water_view`s.
+def cover_area(views: list[tuple[np.ndarray, np.ndarray]], pixel_m: float) -> Cover:
+    """Area in km² from several passes, each a pair of masks (seen, covered).
 
     A pixel counts by the share of its clear views that showed water: water in 2 views of 3 is
     two-thirds. So the tide, or one bad view, moves a pixel part of the way instead of all of it.
     """
     seen_count = np.zeros(views[0][0].shape, np.float32)
-    wet_count = np.zeros(views[0][0].shape, np.float32)
-    for clear, wet in views:
+    covered_count = np.zeros(views[0][0].shape, np.float32)
+    for clear, covered in views:
         seen_count += clear
-        wet_count += wet
+        covered_count += covered
     seen = seen_count > 0
     km2 = pixel_m * pixel_m / 1e6
-    return Water(
-        km2=float((wet_count[seen] / seen_count[seen]).sum() * km2),
+    return Cover(
+        km2=float((covered_count[seen] / seen_count[seen]).sum() * km2),
         unseen_km2=float((~seen).sum() * km2),
         box_km2=float(seen.size * km2),
         pixel_m=pixel_m,
     )
+
+
+# Keep the original names for callers measuring water.
+Water = Cover
+water_area = cover_area
 
 
 def coarsen(mask: np.ndarray, factor: int) -> np.ndarray:
@@ -235,6 +240,37 @@ def choose_passes(
 LEVELS_PER_STEP = 254 / 2500
 BAND_OFFSETS = (0, 1000)
 CLIPPED = 250  # as good as cut off: some files' brightest pixels say 253 or 254
+GREEN_NDVI = 0.30
+
+
+def green_view(bands: np.ndarray, visual_red: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One tile's usable and green pixels, before joining tiles or masking clouds.
+
+    A tile's two bands share an offset. As in `picture_from_bands`, compare with its own
+    ready-made picture instead of guessing from the year or trusting the catalogue.
+    """
+    red, nir = bands.astype(np.int32)  # subtracting from unsigned pixels would wrap
+    valid = (red > 0) & (nir > 0)  # zero is no data BEFORE the offset is removed
+    sample = valid & (visual_red > 5) & (visual_red < CLIPPED)
+
+    def classify(offset: int) -> tuple[np.ndarray, np.ndarray]:
+        total = nir + red - 2 * offset
+        seen = valid & (red >= offset) & (nir >= offset) & (total > 0)
+        # NDVI = (nir - red) / (nir + red), after removing the offset from both bands.
+        return seen, seen & (nir - red >= GREEN_NDVI * total)
+
+    if np.count_nonzero(sample) >= 100:
+        expected = 1 + red[sample] * LEVELS_PER_STEP
+        difference = np.median(expected - visual_red[sample])
+        for offset in BAND_OFFSETS:
+            if abs(difference - offset * LEVELS_PER_STEP) < 20:  # the two offsets are 102 levels apart
+                return classify(offset)
+
+    # E.g. sand clipped to white throughout. Count only what both offsets agree on.
+    seen, green = classify(0)
+    shifted_seen, shifted_green = classify(1000)
+    agreed = seen & shifted_seen & (green == shifted_green)
+    return agreed, agreed & green
 
 
 def lost_colour(picture: np.ndarray) -> float:

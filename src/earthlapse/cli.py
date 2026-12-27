@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .cache import Cache
-from .pipeline import FORMATS, NothingToShow, make_plan, make_timelapse, water_report
+from .pipeline import FORMATS, NothingToShow, green_report, make_plan, make_timelapse, water_report
 from .place import POINT_SIDE_M, PlaceNotFound, PlaceSearchFailed
 from .render import GIF_MAX_BYTES
 
@@ -106,6 +106,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="also measure the open water in the area each year, in km² (downloads two more bands per pass)",
     )
     t.add_argument(
+        "--green",
+        action="store_true",
+        help="also estimate green vegetation in the area each year, in km² (downloads red and near-infrared bands)",
+    )
+    t.add_argument(
         "--max-passes",
         type=int,
         default=6,
@@ -172,6 +177,7 @@ def run_timelapse(args: argparse.Namespace) -> int:
             frames_dir=args.frames_dir,
             geotiff_dir=args.geotiff_dir,
             water=args.water,
+            green=args.green,
             watermark=args.watermark,
         )
     except NothingToShow as error:
@@ -180,6 +186,9 @@ def run_timelapse(args: argparse.Namespace) -> int:
 
     if args.water:
         for line in water_report(result):
+            log(line)
+    if args.green:
+        for line in green_report(result):
             log(line)
 
     log(f"Wrote {result.path} ({result.size_bytes / 1e6:.1f} MB, {len(result.shown)} frames) in {result.seconds:.0f}s")

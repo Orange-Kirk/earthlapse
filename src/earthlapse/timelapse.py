@@ -19,16 +19,17 @@ from .composite import (
     VISUAL_RES_M,
     WATER_RES_M,
     Composite,
-    Water,
+    Cover,
     choose_passes,
     coarsen,
+    cover_area,
+    green_view,
     ground_mask,
     lost_colour,
     median_composite,
     overlay,
     picture_from_bands,
     read_on_grid,
-    water_area,
     water_view,
 )
 from .grid import Grid
@@ -83,7 +84,8 @@ class YearFrame:
     composite: Composite | None = None
     dates: list[str] = field(default_factory=list)
     note: str = ""
-    water: Water | None = None  # only when asked for: it costs a second, smaller download per pass
+    water: Cover | None = None  # only when asked for: it costs a second, smaller download per pass
+    green: Cover | None = None
 
 
 @dataclass
@@ -120,8 +122,8 @@ def combine_tiles(maps: list[tuple[Scene, np.ndarray]], grow: int) -> list[Pass]
 
 
 def _read(scene: Scene, asset: str, grid: Grid, cache: Cache) -> np.ndarray | None:
-    """One pass's cloud map ("scl"), picture ("visual"), green and near-infrared bands ("water") or
-    red, green and blue bands ("colour") on our grid, from the cache if we have it."""
+    """One pass's cloud map ("scl"), picture ("visual"), green or red with near-infrared
+    ("water" or "vegetation") or full-range RGB ("colour"), from the cache if we have it."""
     key = make_key(asset, "v1", scene.id, grid.signature())
     array = cache.get_array(asset, key)
     if array is not None:
@@ -134,6 +136,8 @@ def _read(scene: Scene, asset: str, grid: Grid, cache: Cache) -> np.ndarray | No
         elif asset == "water" and scene.green and scene.nir:
             bands = [read_on_grid(href, grid, VISUAL_RES_M, Resampling.average, 1) for href in (scene.green, scene.nir)]
             array = np.stack(bands)
+        elif asset == "vegetation" and scene.red and scene.nir:
+            array = np.stack([read_on_grid(href, grid, VISUAL_RES_M, Resampling.bilinear, 1) for href in (scene.red, scene.nir)])
         elif asset == "colour" and scene.red and scene.green and scene.blue:
             hrefs = (scene.red, scene.green, scene.blue)
             array = np.stack([read_on_grid(href, grid, VISUAL_RES_M, Resampling.bilinear, 1) for href in hrefs])
@@ -186,6 +190,7 @@ def build_years(
     workers: int = 16,
     progress: Progress | None = None,
     water: bool = False,
+    green: bool = False,
 ) -> list[YearFrame]:
     frames = {year: YearFrame(year) for year in years}
     grow = max(1, round(SCL_RES_M / grid.resolution))  # grow cloud masks by about 20 m
@@ -199,7 +204,7 @@ def build_years(
         scenes = find_scenes(area.bbox, *period(year, months), cache)
         return pick_candidates(scenes, CANDIDATES_PER_YEAR, CANDIDATES_PER_PART)
 
-    def measure(job: tuple[int, Pass]) -> tuple[np.ndarray, np.ndarray] | None:
+    def measure_water(job: tuple[int, Pass]) -> tuple[np.ndarray, np.ndarray] | None:
         """One chosen pass's water view, on the water grid. Done here, in the worker, so only two
         small masks per pass are kept instead of its bands."""
         _, chosen_pass = job
@@ -209,6 +214,23 @@ def build_years(
             return None
         bands, _ = overlay(tiles, lambda layer: (layer[0] > 0) & (layer[1] > 0))  # both bands from one tile
         return water_view(bands, coarsen(chosen_pass.mask, factor), ~coarsen(chosen_pass.scl != SNOW, factor))
+
+    def measure_green(job: tuple[int, Pass]) -> tuple[np.ndarray, np.ndarray] | None:
+        """Use the picture grid so each red pixel can be compared with its own visual red."""
+        _, chosen_pass = job
+        layers = []
+        for scene in chosen_pass.scenes:
+            picture = visual_by_id[scene.id]
+            if picture is None:
+                continue
+            bands = _read(scene, "vegetation", grid, cache)
+            if bands is not None:
+                layers.append(np.stack(green_view(bands, picture[0])))
+        if not layers:
+            return None
+        (seen, leafy), _ = overlay(layers, lambda layer: layer[0])
+        clear = seen & chosen_pass.mask
+        return (clear, clear & leafy & (chosen_pass.scl != SNOW)) if clear.any() else None
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
 
@@ -246,7 +268,7 @@ def build_years(
         candidates = {year: combine_tiles(tile_maps[year], grow) for year in years}
 
         # 3. Choose the passes each year needs, then read only their pictures (the big downloads),
-        #    and, if asked, the same passes' green and near-infrared bands to measure water.
+        #    and, if asked, the same passes' bands for measuring water or vegetation.
         chosen: dict[int, list[Pass]] = {}
         for year in years:
             options = candidates[year]
@@ -257,12 +279,17 @@ def build_years(
         picture_jobs = [
             (year, index, scene) for year in years for index, chosen_pass in enumerate(chosen[year]) for scene in chosen_pass.scenes
         ]
-        water_jobs = [(year, chosen_pass) for year in years for chosen_pass in chosen[year]] if water else []
+        passes_to_measure = [(year, p) for year in years for p in chosen[year]] if water or green else []
+        water_jobs = passes_to_measure if water else []
+        green_jobs = passes_to_measure if green else []
         if progress is not None:
-            progress.begin("downloading pictures", len(picture_jobs) + len(water_jobs))
-        measuring = pool.map(_counted(measure, progress), water_jobs)  # starts now, side by side with the pictures
+            progress.begin("downloading pictures", len(picture_jobs) + len(water_jobs) + len(green_jobs))
+        measuring = pool.map(_counted(measure_water, progress), water_jobs)  # side by side with the pictures
         pictures, water_views = read_all("visual", picture_jobs), list(measuring)
-        extra = " and measured water in them" if water else ""
+        visual_by_id = {job[-1].id: picture for job, picture in zip(picture_jobs, pictures)}
+        green_views = list(pool.map(_counted(measure_green, progress), green_jobs))
+        measures = [name for name, asked in (("water", water), ("green vegetation", green)) if asked]
+        extra = f" and measured {' and '.join(measures)} in them" if measures else ""
         log(f"  read {len(picture_jobs)} pictures{extra} ({time.time() - started:.0f}s)")
 
         # 4. One median picture per year, each pass's tiles laid together first.
@@ -289,10 +316,15 @@ def build_years(
                 blended = brighter
             log(f"  bright ground: read the full range of colours too ({time.time() - started:.0f}s)")
 
-    wet_by_year: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {year: [] for year in years}
-    for (year, *_), view in zip(water_jobs, water_views):
-        if view is not None:
-            wet_by_year[year].append(view)
+    def measured(jobs, views, pixel_m):
+        by_year: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        for (year, _), view in zip(jobs, views):
+            if view is not None:
+                by_year.setdefault(year, []).append(view)
+        return {year: cover_area(group, pixel_m) for year, group in by_year.items()}
+
+    wet_by_year = measured(water_jobs, water_views, water_grid.resolution)
+    green_by_year = measured(green_jobs, green_views, grid.resolution)
     for year in years:
         frame = frames[year]
         if year not in blended:
@@ -308,6 +340,7 @@ def build_years(
         if frame.composite.empty > 0.5:
             frame.note = "mostly outside the satellite's coverage"
             frame.composite = None
-        elif wet_by_year[year]:
-            frame.water = water_area(wet_by_year[year], water_grid.resolution)
+        else:
+            frame.water = wet_by_year.get(year)
+            frame.green = green_by_year.get(year)
     return [frames[year] for year in years]

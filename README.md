@@ -41,7 +41,7 @@ Everywhere else, and in everything you make with the program, a pixel is 10 m at
 
 - **What you get.** Name a place. earthlapse finds the passes of the European Sentinel-2 satellites over it, picks the clear views, removes the clouds and writes a timelapse: GIF, WebP or MP4, one frame per year, each frame labelled and credited.
 - **What shows.** Pixels are 10 m: airports, roads, factories, floods, coastlines, mines and forests show clearly; houses and cars don't. It is not a high-resolution camera.
-- **Water, measured.** Add `--water` and it also reports the open water in the area each year, in km². That is the one thing it measures; see [Water](#water).
+- **Water and vegetation.** Add [`--water`](#water) for open water or [`--green`](#green-vegetation) for green vegetation inside the box each year, in km². You can use both together.
 
 <details>
 <summary>How it treats clouds, colours and deserts</summary>
@@ -158,6 +158,7 @@ earthlapse timelapse "Lake Mead" --geotiff-dir years              # one map per 
 | `--sheet` | Also save every year side by side in one picture (`.jpg` or `.png`). |
 | `--no-watermark` | Leave out the small "earthlapse" at the right of the bar above each picture. The data credit stays. |
 | `--water` | Also measure the open water in the area each year, in km². Downloads two more bands per pass, about a third more for an 8 km area. See [Water](#water). |
+| `--green` | Estimate green vegetation in the box each year, in km². Reads the red and near-infrared bands. See [Green vegetation](#green-vegetation). |
 | `--max-passes` | Most passes blended per year (default 6). A big area can get a few more, for parts that no chosen pass covers at all, such as a strip only a neighbouring tile reaches. |
 | `--quiet` | Print only the path of the finished file, for use in scripts. |
 | `--no-cache` | Download everything again and keep no copy. |
@@ -201,6 +202,18 @@ Lake Mead fell to a record low in July 2022, then [broke that record in August 2
 - **How.** A pixel counts as water in a pass when it reflects more green light than near-infrared (the normalized difference water index is above 0). Each pixel then counts by the share of its clear views that showed water, using the same passes as the picture. The test compares the two bands at exactly zero: newer files add the same 1000 to every value in both bands, and a comparison at zero is the only one that offset doesn't move.
 - **The box, not the place.** Lake Mead is about 67 km across, and a named place's box stops at 25 km, so these figures cover the middle of the lake. `--size 70km` takes in the whole lake, on 80 m pixels, which is fine for water. If more than 5% of the box was never seen clearly, the report says so next to the year, and that year's figure may be low.
 - **Rough.** Each year is a few snapshots, usually three to six. Tides, floods, dry spells and the dates of the passes all move the figure: on a tidal creek near Mumbai, it moved by about a fifth from one year to the next. So the change from the first year to the last is given to one figure, with no percentage. Trust big, lasting changes.
+
+## Green vegetation
+
+```sh
+earthlapse timelapse --center 30.75,30.94 --size 3 --from 2024 --to 2025 --months 7 --green --out delta.webp
+```
+
+This compares July with July in the Nile Delta. Each picture pixel counts by the share of its clear views that look green. If it looks green in two of three, two-thirds of its area counts. Clouds, shadows and missing data give no vote. Snow and ice count as non-green.
+
+The test is NDVI (near-infrared minus red, divided by their sum) of at least 0.30. This is a choice. It leaves most bare ground out but can miss sparse plants. Crops, lawns and trees all count. Rain, harvest dates and which days are clear can move the figure even in the same month, so a drop alone is no evidence of deforestation.
+
+Some files add 1000 to both bands. Each tile's red band is checked against its own ready-made picture before tiles are joined. Where the picture cannot settle the offset, only pixels that give the same answer either way count. Gaps can make the estimate low.
 
 ## Use it from an AI agent
 
@@ -283,7 +296,6 @@ The globe on the website is NASA's Blue Marble (NASA Earth Observatory) under th
 ## Coming next
 
 - `earthlapse compare`: two years side by side, with how much area changed.
-- Vegetation figures (NDVI), once they pass the same checks as the water ones.
 - Landsat, for timelapses back to the 1980s.
 
 ## Contributing

@@ -19,6 +19,7 @@ import rasterio
 from PIL import Image
 
 from .cache import Cache
+from .composite import GREEN_NDVI
 from .grid import Grid, make_grid
 from .place import Area, resolve_area
 from .render import GIF_MAX_BYTES, annotate, apply_stretch, contact_sheet, remove_haze, resize, save_animation, white_point
@@ -230,6 +231,33 @@ def water_report(result: Result) -> list[str]:
     return lines
 
 
+def green_report(result: Result) -> list[str]:
+    """Green cover in the same months each year, without treating gaps as bare ground."""
+    width, height = result.box_km()
+    months = month_label(result.plan.months)
+    lines = [f"Green vegetation inside the {width:.1f} × {height:.1f} km box, {months} each year:"]
+    for frame in result.frames:
+        if frame.composite is None:
+            continue
+        green = frame.green
+        if green is None:
+            lines.append(f"  {frame.year}  not measured (no usable red and near-infrared pairs)")
+            continue
+        notes = []
+        if green.unseen_km2 > 0.05 * green.box_km2:
+            notes.append(f"{green.unseen_km2 / green.box_km2:.0%} of the box unmeasured, so this may be low")
+        if result.plan.unfinished(frame.year):
+            notes.append("these months aren't over yet")
+        lines.append(f"  {frame.year}  {rough_km2(green.km2)} km²" + (f"  ({'; '.join(notes)})" if notes else ""))
+    lines.append(
+        f"Each pixel counts by the share of its clear views with NDVI at least {GREEN_NDVI:.2f} "
+        "((near-infrared − red) / (near-infrared + red)). This cutoff can miss sparse plants. "
+        "Rain, harvests and the dates of the passes can change the figure even within a month. "
+        "A drop alone doesn't show that trees were cut down."
+    )
+    return lines
+
+
 def _save_geotiff(path: Path, grid: Grid, rgb: np.ndarray, valid: np.ndarray, year: int) -> None:
     """Keep the coverage mask in the file, since a pixel we saw can also turn black after stretching."""
     with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True), rasterio.open(
@@ -257,18 +285,20 @@ def make_timelapse(
     watermark: bool = True,
     seconds: float | None = None,
     max_bytes: int = GIF_MAX_BYTES,
+    green: bool = False,
 ) -> Result:
     """Download, blend and draw every year of the plan, then save the animation.
 
     `out` is the file to write; without it the file goes in `folder`, named after the place and years.
     With `water`, each year's frame also measures the open water in the box (see `water_report`).
+    With `green`, it estimates the green vegetation (see `green_report`).
     Without `watermark`, the pictures leave out the tool's name (see `render.annotate`).
     """
     started = time.time()
     years, months = plan.years, plan.months
     log(f"Building {years[0]}–{years[-1]}:")
     frames = build_years(
-        plan.area, plan.grid, years, months, cache, log, max_passes=max_passes, progress=progress, water=water
+        plan.area, plan.grid, years, months, cache, log, max_passes=max_passes, progress=progress, water=water, green=green
     )
     for frame in frames:
         in_progress = plan.unfinished(frame.year)
