@@ -22,7 +22,7 @@ import rasterio
 from PIL import Image
 
 from .cache import Cache
-from .composite import GREEN_NDVI
+from .composite import GREEN_NDVI, GREEN_NIR_MIN
 from .grid import Grid, make_grid
 from .place import Area, resolve_area
 from .render import (
@@ -267,7 +267,9 @@ def green_report(result: Result) -> list[str]:
         lines.append(f"  {frame.year}  {rough_km2(green.km2)} km²" + (f"  ({'; '.join(notes)})" if notes else ""))
     lines.append(
         f"Each pixel counts by the share of its clear views with NDVI at least {GREEN_NDVI:.2f} "
-        "((near-infrared − red) / (near-infrared + red)). This cutoff can miss sparse plants. "
+        f"and near-infrared reflectance at least {GREEN_NIR_MIN / 10000:.0%}. "
+        "NDVI is (near-infrared − red) / (near-infrared + red). "
+        "The reflectance check keeps dark water from looking green. These cutoffs can miss sparse plants. "
         "Rain, harvests and the dates of the passes can change the figure even within a month. "
         "A drop alone doesn't show that trees were cut down."
     )

@@ -211,7 +211,7 @@ earthlapse timelapse --center 30.75,30.94 --size 3 --from 2024 --to 2025 --month
 
 This compares July with July in the Nile Delta. Each picture pixel counts by the share of its clear views that look green. If it looks green in two of three, two-thirds of its area counts. Clouds, shadows and missing data give no vote. Snow and ice count as non-green.
 
-The test is NDVI (near-infrared minus red, divided by their sum) of at least 0.30. This is a choice. It leaves most bare ground out but can miss sparse plants. Crops, lawns and trees all count. Rain, harvest dates and which days are clear can move the figure even in the same month, so a drop alone is no evidence of deforestation.
+The test is NDVI (near-infrared minus red, divided by their sum) of at least 0.30 and near-infrared reflectance of at least 3%. Deep water can give a high ratio from a tiny difference between two very dark readings. The second check keeps it out. These cutoffs can miss sparse plants. Crops, lawns and trees all count. Rain, harvest dates and which days are clear can move the figure even in the same month, so a drop alone is no evidence of deforestation.
 
 Some files add 1000 to both bands. Each tile's red band is checked against its own ready-made picture before tiles are joined. Where the picture cannot settle the offset, only pixels that give the same answer either way count. Gaps can make the estimate low.
 

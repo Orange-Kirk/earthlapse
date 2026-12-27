@@ -241,6 +241,7 @@ LEVELS_PER_STEP = 254 / 2500
 BAND_OFFSETS = (0, 1000)
 CLIPPED = 250  # as good as cut off: some files' brightest pixels say 253 or 254
 GREEN_NDVI = 0.30
+GREEN_NIR_MIN = 300  # 3% reflectance, after removing the offset
 
 
 def green_view(bands: np.ndarray, visual_red: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -253,23 +254,23 @@ def green_view(bands: np.ndarray, visual_red: np.ndarray) -> tuple[np.ndarray, n
     valid = (red > 0) & (nir > 0)  # zero is no data BEFORE the offset is removed
     sample = valid & (visual_red > 5) & (visual_red < CLIPPED)
 
-    def classify(offset: int) -> tuple[np.ndarray, np.ndarray]:
-        total = nir + red - 2 * offset
-        seen = valid & (red >= offset) & (nir >= offset) & (total > 0)
-        # NDVI = (nir - red) / (nir + red), after removing the offset from both bands.
-        return seen, seen & (nir - red >= GREEN_NDVI * total)
+    def classify(offset: int) -> np.ndarray:
+        # Deep water can have a high NDVI from noise alone when both bands are nearly
+        # dark. It was still seen, even if a reading falls just below the offset.
+        r = np.maximum(red - offset, 0)
+        n = nir - offset
+        return (n >= GREEN_NIR_MIN) & (n - r >= GREEN_NDVI * (n + r))
 
     if np.count_nonzero(sample) >= 100:
         expected = 1 + red[sample] * LEVELS_PER_STEP
         difference = np.median(expected - visual_red[sample])
         for offset in BAND_OFFSETS:
             if abs(difference - offset * LEVELS_PER_STEP) < 20:  # the two offsets are 102 levels apart
-                return classify(offset)
+                return valid, valid & classify(offset)
 
     # E.g. sand clipped to white throughout. Count only what both offsets agree on.
-    seen, green = classify(0)
-    shifted_seen, shifted_green = classify(1000)
-    agreed = seen & shifted_seen & (green == shifted_green)
+    green = classify(0)
+    agreed = valid & (green == classify(1000))
     return agreed, agreed & green
 
 

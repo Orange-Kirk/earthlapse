@@ -180,10 +180,31 @@ def test_green_cutoff_is_inclusive_and_independent_of_the_files_offset(offset):
     visual = np.full_like(red, 72, np.uint8)
     bands = np.stack([red, nir]) + offset
     bands[0, 0, 1] = 0  # missing red
-    bands[:, 0, 2] = offset  # no reflected light
+    bands[:, 0, 2] = offset  # raw zero is missing, a nonzero reading corrected to zero is still seen
     seen, green = green_view(bands, visual)
-    assert seen[0, :4].tolist() == [True, False, False, True]
+    assert seen[0, :4].tolist() == [True, False, offset != 0, True]
     assert green[0, :4].tolist() == [False, False, False, True]
+
+
+@pytest.mark.parametrize("offset", [0, 1000])
+def test_dark_water_is_seen_but_a_high_ratio_alone_does_not_make_it_green(offset):
+    # Most of the tile matches its visual red, so the offset can be settled.
+    bands = np.full((2, 12, 12), 700 + offset, np.uint16)
+    bands[0, 0, :3] = np.array([10, 150, 150]) + offset
+    bands[1, 0, :3] = np.array([40, 299, 300]) + offset
+    bands[1, 0, 3] = 0  # missing near-infrared, not a dark reading
+    seen, green = green_view(bands, np.full((12, 12), 72, np.uint8))
+    assert seen[0, :4].tolist() == [True, True, True, False]
+    assert green[0, :4].tolist() == [False, False, True, False]
+
+
+def test_green_counts_nonzero_readings_below_the_offset_as_seen():
+    bands = np.full((2, 12, 12), 1700, np.uint16)
+    bands[0, 0, :3] = [980, 970, 1020]
+    bands[1, 0, :3] = [995, 1300, 999]
+    seen, green = green_view(bands, np.full((12, 12), 72, np.uint8))
+    assert seen[0, :3].all()
+    assert green[0, :3].tolist() == [False, True, False]
 
 
 def test_green_does_not_guess_an_offset_from_clipped_or_inconsistent_red():

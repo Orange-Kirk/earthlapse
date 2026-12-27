@@ -227,6 +227,7 @@ def test_green_reports_the_months_cutoff_and_gaps_alongside_water(monkeypatch, t
     assert captured.out.strip() == str(out)
     assert "Open water" in captured.err and "Green vegetation" in captured.err
     assert "Jul" in captured.err and "Sep" in captured.err and "NDVI" in captured.err and "0.30" in captured.err
+    assert "near-infrared reflectance at least 3%" in captured.err
     assert "2024  6.2 km²" in captured.err and "20%" in captured.err
     assert "2025  not measured" in captured.err
 
